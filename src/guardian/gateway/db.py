@@ -203,8 +203,21 @@ class Store:
     def pending_count(self, dev: str) -> int:
         return self.one("SELECT COUNT(*) c FROM commands WHERE dev=? AND status IN ('ready','awaiting')", (dev,))["c"]
 
+    def _seq_floor(self) -> int:
+        """Maior ready_seq já emitido: nunca regride mesmo quando `purge` esvazia `commands`."""
+        r = self.db.execute("SELECT v FROM meta WHERE k='ready_seq'").fetchone()
+        m = int(r["v"]) if r else 0
+        c = self.db.execute("SELECT COALESCE(MAX(ready_seq),0) n FROM commands").fetchone()["n"]
+        try:
+            s = self.db.execute("SELECT COALESCE(MAX(seq),0) n FROM sqlite_sequence WHERE name='commands'").fetchone()["n"]
+        except sqlite3.OperationalError:
+            s = 0
+        return max(m, c, s)
+
     def _next_seq(self) -> int:
-        return self.one("SELECT COALESCE(MAX(ready_seq),0)+1 n FROM commands")["n"]
+        nxt = self._seq_floor() + 1
+        self.db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('ready_seq', ?)", (str(nxt),))
+        return nxt
 
     def enqueue(self, dev: str, guardian: str, ctr: int, envelope: dict, ready: bool) -> int | None:
         """Grava o comando se o contador avança. Devolve o id, ou None se o contador é repetido."""
@@ -236,7 +249,11 @@ class Store:
 
     def purge(self):
         cutoff = int(time.time()) - DELIVERED_KEEP_S
-        self.x("DELETE FROM commands WHERE created<?", (cutoff,))
+        with self.lock:
+            floor = self._seq_floor()
+            if floor:
+                self.db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('ready_seq', ?)", (str(floor),))
+            self.db.execute("DELETE FROM commands WHERE created<?", (cutoff,))
         self.x("DELETE FROM blocked WHERE last<?", (int(time.time()) - BLOCKED_KEEP_S,))
         self.x("DELETE FROM queried WHERE last<?", (int(time.time()) - BLOCKED_KEEP_S,))
         self.x("DELETE FROM net_clients WHERE id NOT IN (SELECT dev FROM blocked) AND id NOT IN (SELECT dev FROM queried)")

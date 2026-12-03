@@ -13,9 +13,12 @@ S=/var/lib/guardian-vigia
 log() { logger -t guardian-vigia "$*"; echo "$*"; }
 count() { n=$(( $(cat "$S/$1" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$S/$1"; echo "$n"; }
 ok() { echo 0 > "$S/$1"; }
+recreate_gw() {
+  out=$(cd /opt/guardian && docker compose --env-file deploy/gateway.env -f deploy/docker-compose.yml up -d --no-deps --force-recreate gateway 2>&1) || log "recriar o site falhou: $out"
+}
 if ! systemctl is-active --quiet docker; then log "Docker parado: ligando"; systemctl start docker; exit 0; fi
 st=$(docker inspect -f '{{.State.Status}}' "$TS" 2>/dev/null)
-if [ "$st" != running ]; then log "Tailscale do Guardian em '$st': iniciando (mesmo contêiner)"; docker start "$TS" >/dev/null; exit 0; fi
+if [ "$st" != running ]; then log "Tailscale do Guardian em '$st': iniciando (mesmo contêiner)"; docker start "$TS" >/dev/null; sleep 5; recreate_gw; exit 0; fi
 # 1) o site responde por dentro da rede do Tailscale? (é o caminho que a publicação usa)
 if docker exec "$TS" wget -q -T 5 -O - http://127.0.0.1:8080/healthz 2>/dev/null | grep -q '"ok"'; then
   ok site
@@ -23,7 +26,7 @@ else
   n=$(count site)
   if [ "$n" -ge 2 ]; then
     log "site sem resposta há $n verificações: recriando só o contêiner do site"
-    (cd /opt/guardian && docker compose --env-file deploy/gateway.env -f deploy/docker-compose.yml up -d --no-deps --force-recreate gateway) >/dev/null 2>&1 || log "recriar o site falhou"
+    recreate_gw
     ok site
   fi
   exit 0
@@ -36,9 +39,11 @@ if curl -fsS -m 10 "$ORIGIN/healthz" 2>/dev/null | grep -q '"ok"'; then ok pub; 
 n=$(count pub)
 last=$(cat "$S/restart" 2>/dev/null || echo 0)
 if [ "$n" -ge 3 ] && [ $(( $(date +%s) - last )) -ge 900 ]; then
-  log "publicação sem resposta há $n verificações: reiniciando o contêiner do Tailscale do Guardian"
+  log "publicação sem resposta há $n verificações: reiniciando o contêiner do Tailscale do Guardian e recriando o site"
   date +%s > "$S/restart"
   docker restart "$TS" >/dev/null 2>&1 || log "reiniciar o Tailscale falhou"
+  sleep 10
+  recreate_gw
   ok pub
 fi
 VIGIA
