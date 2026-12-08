@@ -47,12 +47,15 @@ class Client:
 
 
 class Env:
-    def __init__(self, limit_scale: float = 100.0, max_connections: int = 64):
+    def __init__(self, limit_scale: float = 100.0, max_connections: int = 64, block_home_network: bool = False,
+                 home_ip_interval_s: int = 0, home_v6_prefix: int = 56, extra_home_nets: tuple[str, ...] = ()):
         self.tmp = tempfile.TemporaryDirectory()
         self.cfg = Config(origin="http://localhost", rp_id=RP, db_path=os.path.join(self.tmp.name, "g.db"),
                           bind="127.0.0.1", port=0, secure_cookies=False, limit_scale=limit_scale,
                           max_connections=max_connections, alerts_enabled=False,
-                          allow_any_push_endpoint=True)
+                          allow_any_push_endpoint=True, block_home_network=block_home_network,
+                          home_ip_interval_s=home_ip_interval_s, home_v6_prefix=home_v6_prefix,
+                          extra_home_nets=extra_home_nets)
         self.srv = make_server(self.cfg)
         self.port = self.srv.server_address[1]
         self.cfg.origin = f"http://localhost:{self.port}"
@@ -65,6 +68,7 @@ class Env:
     def close(self):
         self.srv.shutdown()
         self.srv.server_close()
+        self.store.db.close()
         self.tmp.cleanup()
 
     def auth(self) -> FakeAuthenticator:

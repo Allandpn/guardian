@@ -19,6 +19,7 @@ from .veto import Veto
 
 MIN_TTL_S, MAX_TTL_S = 60, 30 * 24 * 3600
 REPORT_EVERY_S = 60
+HOME_IP_EVERY_S = 180
 LIST_CAP = 500
 BATCH_MAX = 50
 PARENTS_BATCH_MAX = 80
@@ -43,15 +44,24 @@ class ExecConfig:
     allow_mode: str = "exact"         # "regex": grava domínio + subdomínios como regex no Pi-hole (o guardião só vê o domínio)
     gravity_db: str | None = None     # gravity.db do Pi-hole: o que está nas listas dele (conteúdo adulto) não pode ser liberado; None desliga
     deploy_dir: str | None = None     # pasta do deployer (root): o executor deixa pedidos em inbox/ e lê offers.json e status.json; None = sem deploy
+    home_ip_probe: bool = False       # consulta o IP público de casa (v4/v6) para enviar ao gateway no relatório (ligado no serviço)
+
+
+def local_ips_checked() -> tuple[set[str], bool]:
+    """Os endereços desta máquina (e se a leitura pelo comando `ip` funcionou)."""
+    try:
+        r = subprocess.run(["ip", "-o", "addr", "show"], capture_output=True, text=True, timeout=5)
+        if r.returncode != 0:
+            return set(), False
+        out = r.stdout
+    except (OSError, subprocess.SubprocessError):
+        return set(), False
+    return {f[3].split("/")[0] for f in (line.split() for line in out.splitlines()) if len(f) > 3 and f[2] in ("inet", "inet6")}, True
 
 
 def local_ips() -> set[str]:
     """Os endereços desta máquina (o Pi-hole falando consigo mesmo, pela Tailscale ou pela rede, não é cliente de ninguém)."""
-    try:
-        out = subprocess.run(["ip", "-o", "addr", "show"], capture_output=True, text=True, timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
-        return set()
-    return {f[3].split("/")[0] for f in (line.split() for line in out.splitlines()) if len(f) > 3 and f[2] in ("inet", "inet6")}
+    return local_ips_checked()[0]
 
 
 def net_id(ip: str) -> str | None:
@@ -185,9 +195,10 @@ def pair(cfg: ExecConfig, pairing: str, name: str = "Pi-hole") -> str:
 
 
 class Executor:
-    def __init__(self, cfg: ExecConfig, pihole: Pihole | None = None, now=time.time):
+    def __init__(self, cfg: ExecConfig, pihole: Pihole | None = None, now=time.time, ip_probe=tailnet.probe_public_ips):
         self.cfg = cfg
         self.now = now
+        self.ip_probe = ip_probe
         self.key = load_or_create_key(os.path.join(cfg.state_dir, "executor.pem"))
         self.state = State(os.path.join(cfg.state_dir, "state.json"))
         if not self.state.data["consumer"]:
@@ -203,6 +214,8 @@ class Executor:
         self.health = Health()
         self._lists: dict | None = None
         self._lists_ts = 0.0
+        self._home_probed: list[str] = []
+        self._home_probe_ts = 0.0
         self.veto = Veto(cfg.gravity_db, self.state.data.get("veto_parents"))
 
     # --- execução ---------------------------------------------------------------
@@ -496,6 +509,25 @@ class Executor:
         self.state.data["consumer"] = self.consumer.to_json()  # contador consumido, deu certo ou não
         self.state.save()
 
+    def _home_ips(self) -> tuple[list[str], bool]:
+        """IPs públicos desta rede (IPv6 global direto das interfaces do Pi + IPv4/IPv6 consultados fora)."""
+        addrs, ok = local_ips_checked()
+        ips: set[str] = set()
+        for raw in addrs:
+            ip = tailnet.parse_global_ip(raw)
+            if ip is not None:
+                ips.add(str(ip))
+        if self.cfg.home_ip_probe and self.ip_probe and (not self._home_probe_ts or self.now() - self._home_probe_ts >= HOME_IP_EVERY_S):
+            try:
+                probed = self.ip_probe()
+                if isinstance(probed, (list, tuple)) and probed:
+                    self._home_probed = [str(ip) for x in probed if (ip := tailnet.parse_global_ip(x)) is not None]
+            except Exception:  # noqa: BLE001
+                pass
+            self._home_probe_ts = self.now()
+        ips.update(self._home_probed)
+        return sorted(ips), ok
+
     # --- relatório ---------------------------------------------------------------
     def report(self) -> None:
         r: dict[str, Any] = {"kind": "executor", "ts": int(self.now()), "canary_set": bool(self.cfg.canary),
@@ -503,6 +535,10 @@ class Executor:
              "trust": {g: sorted(v.creds) for g, v in self.consumer.trust.guardians.items()},
              "roles": {g: v.role for g, v in self.consumer.trust.guardians.items()},
              "executed": self.executed[-50:]}
+        home_ips, v6_checked = self._home_ips()
+        if home_ips or v6_checked:
+            r["home_ips"] = home_ips
+            r["home_v6_checked"] = v6_checked
         try:
             r["health"] = self.health.sample(int(self.now()))  # o desempenho do Pi, para o site; falha aqui não impede o relatório
         except Exception as e:  # noqa: BLE001

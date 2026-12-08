@@ -45,7 +45,7 @@ PYTHONPATH=src:tests python3 tools/gen_vectors.py > protocol/vectors.json
 ```
 
 Rodar o gateway localmente (sem HTTPS, só para desenvolver):
-`GATEWAY_ORIGIN=http://localhost:8080 GATEWAY_RP_ID=localhost GATEWAY_INSECURE_COOKIES=1 GATEWAY_DB=/tmp/g.db python -m guardian.gateway init --name Ana`
+`GATEWAY_ORIGIN=http://localhost:8080 GATEWAY_RP_ID=localhost GATEWAY_INSECURE_COOKIES=1 GATEWAY_ALLOW_HOME=1 GATEWAY_DB=/tmp/g.db python -m guardian.gateway init --name Ana`
 e depois `... serve`.
 
 ## Estrutura

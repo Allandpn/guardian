@@ -25,6 +25,10 @@ class Config:
     ai_key: str = ""                           # chave do OpenRouter: análise das instalações que falham (vazia = desligado). Só aqui, nunca no PC
     ai_model: str = "anthropic/claude-haiku-4.5"   # modelo no OpenRouter (confira o nome no site deles)
     ai_daily_max: int = 30                     # consultas à IA por dia
+    block_home_network: bool = True            # bloqueia abrir ou usar o Guardian na rede de casa e na Tailscale (só de outra rede)
+    home_ip_interval_s: int = 180              # intervalo (s) para atualizar o IP público de casa (0 = desligado)
+    home_v6_prefix: int = 56                   # tamanho do prefixo IPv6 da rede de casa (48..128; padrão /56)
+    extra_home_nets: tuple[str, ...] = ()      # faixas extras (IP ou CIDR) bloqueadas como rede de casa
 
     @staticmethod
     def from_env() -> "Config":
@@ -45,4 +49,8 @@ class Config:
             ai_key=e.get("OPENROUTER_API_KEY", "").strip(),
             ai_model=e.get("OPENROUTER_MODEL", "anthropic/claude-haiku-4.5").strip() or "anthropic/claude-haiku-4.5",
             ai_daily_max=int(e.get("AI_DAILY_MAX", "30") or "30"),
+            block_home_network=e.get("GATEWAY_ALLOW_HOME", "") != "1",
+            home_ip_interval_s=int(e.get("GATEWAY_HOME_IP_INTERVAL_S", "180") or "0"),
+            home_v6_prefix=max(48, min(128, int(e.get("GATEWAY_HOME_V6_PREFIX", "56") or "56"))),
+            extra_home_nets=tuple(x.strip() for x in e.get("GATEWAY_HOME_NETS", "").split(",") if x.strip()),
         )

@@ -21,6 +21,7 @@ from .advisor import Advisor
 from .alerts import Alerts, Notifier
 from .config import Config
 from .db import REQUEST_DOMAINS_MAX, Store
+from .homenet import HomeGuard, blocked_html
 from .limits import Limiter, NonceCache
 
 DEVICE_TYPES = {"set_config", "confirm", "cancel", "approve_app", "revoke_app", "request_maintenance",
@@ -141,6 +142,8 @@ class Gateway:
         self.l_dev = Limiter(120 * k, int(30 * k))
         self.l_cmd = Limiter(30 * k, int(15 * k))
         self.vapid = self._load_vapid()
+        self.homenet = HomeGuard(self.store, enabled=cfg.block_home_network, v6_prefix=cfg.home_v6_prefix,
+                                 extra_nets=cfg.extra_home_nets)
         self.alerts = Alerts(self.store)
         self.notifier = Notifier(self.store, self.vapid, cfg.push_subject, cfg.allow_any_push_endpoint)
         self.static = {}
@@ -216,6 +219,15 @@ class Gateway:
             ("POST", r"/v1/requests/(?P<rid>[0-9]{1,12})/dismiss", self.dismiss),
         ]
         self.routes = [(m, re.compile(p + r"\Z"), f) for m, p, f in self.routes]
+        # Rotas usadas por aparelhos protegidos, agente do Windows, executor do Pi e checagem de saúde:
+        # continuam funcionando de casa e pela Tailscale. Todo o resto (site e rotas de guardião) só vale fora de casa.
+        self.open_handlers = {
+            self.healthz, self.device_register, self.poll_commands, self.post_report,
+            self.post_request, self.device_requests, self.cancel_request,
+            self.executor_clients, self.device_refused_apps, self.device_ask_apps,
+            self.post_blocked, self.device_blocked, self.executor_blocked_index,
+            self.post_queried, self.list_apks, self.get_apk,
+        }
 
     # ------------------------------------------------------------------ infra
     def body_limit(self, path: str) -> int:
@@ -235,6 +247,11 @@ class Gateway:
         if req.method == "GET" and req.path in self.static:
             if not self.l_static.allow(req.ip):
                 raise HttpError(429, "devagar")
+            why = self.homenet.block_reason(req.ip, req.headers)
+            if why:
+                if req.path == "/":
+                    return 403, blocked_html(why), {"Content-Type": "text/html; charset=utf-8"}
+                raise HttpError(403, why)
             body, ctype = self.static[req.path]
             etag = self.static_etag[req.path]
             h = {"Content-Type": ctype, "Cache-Control": "no-cache", "ETag": etag, "Vary": "Accept-Encoding"}
@@ -248,8 +265,20 @@ class Gateway:
         for method, rx, fn in self.routes:
             m = rx.match(req.path)
             if m and method == req.method:
+                if fn not in self.open_handlers:
+                    why = self.homenet.block_reason(req.ip, req.headers)
+                    if why:
+                        raise HttpError(403, why)
                 return fn(req, **m.groupdict())
         raise HttpError(404, "não encontrado")
+
+    def _home_ip_loop(self):
+        while True:
+            try:
+                self.homenet.refresh()
+            except Exception as e:  # nunca derruba o serviço
+                print("home_ip falhou:", repr(e), file=sys.stderr)
+            time.sleep(self.cfg.home_ip_interval_s if self.homenet.has_home_ip() else min(15, self.cfg.home_ip_interval_s))
 
     def _load_vapid(self):
         raw = self.store.meta_get("vapid_priv")
@@ -1083,8 +1112,12 @@ class Gateway:
                      "next": rows[-1]["ready_seq"] if rows else after}, {}
 
     def post_report(self, req, dev):
-        self.device(req, dev)
+        row = self.device(req, dev)
         report = req.json()
+        home_ips = report.pop("home_ips", None)
+        home_v6_checked = bool(report.pop("home_v6_checked", False))
+        if row["kind"] == "executor" and isinstance(home_ips, list):
+            self.homenet.update([x for x in home_ips[:16] if isinstance(x, str)], source="executor", replace_v6=home_v6_checked)
         executed = report.pop("executed", [])
         if isinstance(executed, list):
             for e in executed[:50]:
@@ -1505,7 +1538,8 @@ class Handler(BaseHTTPRequestHandler):
     def _ip(self) -> str:
         peer = self.client_address[0]
         if peer in ("127.0.0.1", "::1"):  # atrás do proxy do Tailscale (serve/funnel): confia no último XFF
-            xff = self.headers.get("X-Forwarded-For", "")
+            vals = self.headers.get_all("X-Forwarded-For") if hasattr(self.headers, "get_all") else None
+            xff = ",".join(vals) if vals else self.headers.get("X-Forwarded-For", "")
             if xff:
                 return xff.split(",")[-1].strip()[:64] or peer
         return peer
@@ -1653,6 +1687,8 @@ def make_server(cfg: Config, store: Store | None = None) -> _Server:
     threading.Thread(target=gw._purge_loop, daemon=True).start()
     if cfg.alerts_enabled:
         threading.Thread(target=gw._alerts_loop, daemon=True).start()
+    if cfg.block_home_network and cfg.home_ip_interval_s > 0:
+        threading.Thread(target=gw._home_ip_loop, daemon=True).start()
     if cfg.selfcheck_s > 0:
         threading.Thread(target=selfcheck_loop, args=(srv, cfg.selfcheck_s), daemon=True).start()
     return srv
