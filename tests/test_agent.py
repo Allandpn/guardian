@@ -345,18 +345,22 @@ class AgentEndToEnd(unittest.TestCase):
         self.assertIn("não suportado", self.last()["msg"])
 
     def test_10b_ui_keeps_this_pc_blocks_when_another_device_is_noisy(self):
-        """O limite da lista local vale por parte: os bloqueios deste PC não saem por causa de um celular que bloqueia muito."""
+        """O limite da lista local vale por aparelho/dispositivo da rede: um celular barulhento não tira daqui o PC nem a TV."""
         from unittest import mock
         other = [{"dev": "x" * 20, "domain": f"d{i}.exemplo.net", "src": "own", "list": "", "count": 1, "last": 2000 - i} for i in range(400)]
+        tv = [{"dev": "net-192-168-2-51", "name": "tv-sala", "domain": "tv.exemplo.com", "src": "own", "list": "", "count": 2, "last": 5}]
         mine = [{"dev": self.dev, "domain": "sketchup.exemplo.com", "src": "own", "list": "", "count": 3, "last": 10}]
+        net = [{"id": "net-192-168-2-51", "name": "tv-sala", "ip": "192.168.2.51"}]
 
         def fake(method, path, body=None):
-            return {"items": other + mine, "devices": []} if "/blocked" in path else {"requests": [], "admin": []}
+            return {"items": other + tv + mine, "devices": [], "net": net} if "/blocked" in path else {"requests": [], "admin": []}
         with mock.patch.object(self.ag.gw, "call", side_effect=fake):
             st = self.ag.ui_state()
         domains_ = [b["domain"] for b in st["blocked"]]
         self.assertIn("sketchup.exemplo.com", domains_)
-        self.assertEqual(sum(1 for b in st["blocked"] if b["dev"] != self.dev), agent_mod.UI_BLOCKED_MAX)
+        self.assertIn("tv.exemplo.com", domains_)
+        self.assertEqual(st["net"], net)
+        self.assertEqual(sum(1 for b in st["blocked"] if b["dev"] == "x" * 20), agent_mod.UI_BLOCKED_MAX)
 
     def test_10_local_ui_state_and_requests(self):
         self.ag.gw.call("POST", f"/v1/devices/{self.dev}/report", {"kind": "device", "platform": "windows"})

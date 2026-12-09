@@ -152,18 +152,54 @@ class WinGateway(unittest.TestCase):
         row = lambda d, src: {"domain": d, "src": src, "list": "lista" if src == "list" else "", "cname": 0, "count": 2, "first": now - 5, "last": now}  # noqa: E731
         self.env.store.merge_blocked(self.pc, [row("meu.exemplo.com", "own")])
         self.env.store.merge_blocked(self.ph, [row("do-celular.exemplo.com", "own"), row("anuncio.exemplo.net", "list")])
+        self.env.store.put_net_client("net-192-168-2-51", "tv-sala", "192.168.2.51")
+        self.env.store.merge_blocked("net-192-168-2-51", [row("api.tv.exemplo.com", "own"), row("ad.tv.exemplo.net", "list")])
         self.pc_report()
         st, r, _ = self.signed(self.pckey, self.pc, "GET", "/blocked?scope=all")
         self.assertEqual(st, 200, r)
         got = {(i["name"], i["domain"], i["src"]) for i in r["items"]}
-        self.assertEqual(got, {("Meu PC", "meu.exemplo.com", "own"), ("Celular", "do-celular.exemplo.com", "own"), ("Celular", "anuncio.exemplo.net", "list")})
+        self.assertEqual(got, {("Meu PC", "meu.exemplo.com", "own"), ("Celular", "do-celular.exemplo.com", "own"),
+                               ("Celular", "anuncio.exemplo.net", "list"), ("tv-sala", "api.tv.exemplo.com", "own"),
+                               ("tv-sala", "ad.tv.exemplo.net", "list")})
         self.assertEqual({d["name"] for d in r["devices"]}, {"Meu PC", "Celular"})
+        self.assertEqual([(n["id"], n["name"], n["ip"]) for n in r["net"]], [("net-192-168-2-51", "tv-sala", "192.168.2.51")])
         st, r, _ = self.signed(self.pckey, self.pc, "GET", "/blocked?scope=all&src=list")
-        self.assertEqual([i["domain"] for i in r["items"]], ["anuncio.exemplo.net"])
+        self.assertEqual({i["domain"] for i in r["items"]}, {"anuncio.exemplo.net", "ad.tv.exemplo.net"})
         st, r, _ = self.signed(self.phkey, self.ph, "GET", "/blocked?scope=all")       # o celular não vê os dos outros
         self.assertEqual(st, 403, r)
         st, r, _ = self.signed(self.phkey, self.ph, "GET", "/blocked")
         self.assertEqual({i["domain"] for i in r["items"]}, {"do-celular.exemplo.com", "anuncio.exemplo.net"})
+
+    def test_09c_pc_can_request_unblock_for_network_and_other_devices(self):
+        import time
+        now = int(time.time())
+        row = lambda d, src: {"domain": d, "src": src, "list": "x" if src != "own" else "", "cname": 0, "count": 1, "first": now - 5, "last": now}  # noqa: E731
+        self.env.store.put_net_client("net-192-168-2-60", "tv-quarto", "192.168.2.60")
+        self.env.store.merge_blocked("net-192-168-2-60", [
+            row("sub.stream.exemplo.org", "own"),
+            row("tracker.tv.exemplo.org", "list"),
+            row("proibido.exemplo.org", "veto"),
+        ])
+        self.env.store.merge_blocked(self.ph, [row("app.celular.exemplo.org", "own")])
+        self.signed(self.phkey, self.ph, "POST", "/report", {"kind": "device", "snapshot": {"canary": "can.guard.example"}})
+        self.env.store.merge_blocked("net-192-168-2-60", [row("sub.guard.example", "own")])
+        self.pc_report()
+        # O PC pode pedir pelo domínio exato ou pelo pai bloqueado em outro dispositivo da rede ou aparelho
+        st, r, _ = self.signed(self.pckey, self.pc, "POST", "/requests", {"kind": "unblock", "domains": ["stream.exemplo.org", "app.celular.exemplo.org"]})
+        self.assertEqual(st, 200, r)
+        # Lista, veto e canário de outro aparelho continuam recusados
+        st, r, _ = self.signed(self.pckey, self.pc, "POST", "/requests", {"kind": "unblock", "domains": ["tracker.tv.exemplo.org"]})
+        self.assertEqual(st, 400, r)
+        self.assertIn("lista", r["error"])
+        st, r, _ = self.signed(self.pckey, self.pc, "POST", "/requests", {"kind": "unblock", "domains": ["proibido.exemplo.org"]})
+        self.assertEqual(st, 400, r)
+        self.assertIn("vetado", r["error"])
+        st, r, _ = self.signed(self.pckey, self.pc, "POST", "/requests", {"kind": "unblock", "domains": ["guard.example"]})
+        self.assertEqual(st, 400, r)
+        self.assertIn("canário", r["error"])
+        # O celular continua só podendo pedir os próprios bloqueios
+        st, r, _ = self.signed(self.phkey, self.ph, "POST", "/requests", {"kind": "unblock", "domains": ["stream.exemplo.org"]})
+        self.assertEqual(st, 400, r)
 
     def test_09b_the_pc_own_blocks_come_first_even_with_a_noisy_phone(self):
         """O agente corta a lista: os bloqueios do próprio PC (os que ele pode pedir) não podem sair por causa do celular."""

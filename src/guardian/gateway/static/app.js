@@ -1192,8 +1192,15 @@ async function domainsView(tab) {
   }) }, dev ? `Limpar histórico de ${devName_}` : 'Limpar histórico de todos')) : null);
   let body;
   if (tab === 'solicitacoes') {
-    const blocked = unb.length ? (await api('GET', '/v1/blocked')).items : [];
+    const blkResp = unb.length ? await api('GET', '/v1/blocked') : { items: [], net: [] };
+    const blocked = blkResp.items || [];
+    const netDevs = blkResp.net || [];
+    const nameOf = (id) => (netDevs.find((x) => x.id === id) || {}).name || devName(id);
     const info = new Map(blocked.map((b) => [`${b.dev}|${b.domain}`, b]));
+    const findBlock = (dev, d) => info.get(`${dev}|${d}`)
+      || blocked.find((b) => b.dev === dev && b.domain.endsWith('.' + d))
+      || blocked.find((b) => b.domain === d)
+      || blocked.find((b) => b.domain.endsWith('.' + d));
     const all = unb.flatMap((q) => q.items.filter((i) => i.state === 'open').map((i) => ({ q, i })));
     if (reqDev && !protectedDevs.some((x) => x.id === reqDev)) reqDev = '';
     const shown = reqDev ? all.filter((x) => x.q.dev === reqDev) : all;
@@ -1205,8 +1212,11 @@ async function domainsView(tab) {
       }
     };
     const eff = (d) => reqLvl.get(d) || d;  // o domínio que vai ser liberado (o pedido, ou o que o guardião escolheu)
-    // Mais específico: o que o aparelho que pediu tentou abrir dentro do domínio pedido (dos bloqueios dele), do mais visto ao menos.
-    const narrowerOf = (dev, d) => blocked.filter((b) => b.dev === dev && b.domain.endsWith('.' + d)).sort((a, b) => b.count - a.count).slice(0, 8);
+    // Mais específico: o que o aparelho que pediu tentou abrir dentro do domínio pedido (dos bloqueios dele, ou de outro aparelho da rede se o PC pediu por ele).
+    const narrowerOf = (dev, d) => {
+      const own = blocked.filter((b) => b.dev === dev && b.domain.endsWith('.' + d));
+      return (own.length ? own : blocked.filter((b) => b.domain.endsWith('.' + d))).sort((a, b) => b.count - a.count).slice(0, 8);
+    };
     const releaseOne = (x) => act(async () => {
       const items = [{ domain: eff(x.i.domain), ...ttl }];
       if (!(await confirmAdult([items[0].domain], blocked))) return;
@@ -1252,13 +1262,14 @@ async function domainsView(tab) {
         h('div', { class: 'muted', style: 'margin-top:8px' }, 'A folha mostra tudo antes de assinar.' + (doms.length > 50 ? ' Só os 50 primeiros entram; os outros continuam pedindo.' : ''))) : null,
       h('div', { class: 'sec' }, `Solicitações · ${shown.length}`), shown.length ? reqPick.bar : null,
       shown.length ? h('div', { class: 'card', style: 'padding-top:4px;padding-bottom:4px' }, shown.map((x) => {
-        const b = info.get(`${x.q.dev}|${x.i.domain}`);
+        const b = findBlock(x.q.dev, x.i.domain);
         const d0 = x.i.domain, e = eff(d0), changed = e !== d0;
         const narrower = narrowerOf(x.q.dev, d0);
+        const from = b && b.dev !== x.q.dev ? `${devName(x.q.dev)} (para ${nameOf(b.dev)})` : devName(x.q.dev);
         return h('div', { class: 'li', style: 'flex-wrap:wrap' }, reqPick.box(d0),
           h('div', { class: 'sp' }, h('span', { class: 'mono', style: 'font-weight:600' }, e),
             changed ? h('div', { class: 'muted' }, `pedido: ${d0} · ${e.endsWith('.' + d0) ? 'mais específico' : 'mais amplo'}`) : null,
-            h('div', { class: 'muted' }, `${devName(x.q.dev)} · ${b ? `${b.count} bloqueio${b.count > 1 ? 's' : ''} · ${srcLabel(b)}` : 'sem bloqueio recente'} · ${ago(x.q.ts, now)}`, ' ', flags(b || x.i))),
+            h('div', { class: 'muted' }, `${from} · ${b ? `${b.count} bloqueio${b.count > 1 ? 's' : ''} · ${srcLabel(b)}` : 'sem bloqueio recente'} · ${ago(x.q.ts, now)}`, ' ', flags(b || x.i))),
           h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'button', onclick: refuseOne(x) }, 'Recusar'),
             h('button', { class: 'btn', type: 'button', 'aria-haspopup': 'dialog', 'aria-label': `Escolher o domínio a liberar no lugar de ${d0}`,
               onclick: () => domainPicker(d0, e, narrower, (v) => { if (v === d0) reqLvl.delete(d0); else reqLvl.set(d0, v); route(); }) }, 'Domínio…'),

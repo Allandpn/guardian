@@ -575,11 +575,15 @@ class Store:
         return self.one("SELECT 1 FROM blocked WHERE dev=? AND domain=? AND last>=?",
                         (dev, domain, int(time.time()) - BLOCKED_KEEP_S)) is not None
 
-    def blocked_under(self, dev: str, domain: str, src: str | None = None) -> bool:
+    def blocked_under(self, dev: str | None, domain: str, src: str | None = None) -> bool:
         """O domínio foi bloqueado ou é o pai de algo bloqueado (cloudlinks.cn para advertise.cloudlinks.cn).
         `domain` já vem normalizado (letras, dígitos, hífen e ponto), então não tem curinga de LIKE.
-        Com `src`, só conta o bloqueio dessa origem ('own' = regra própria; 'list' = lista de bloqueio)."""
-        sql, args = "SELECT 1 FROM blocked WHERE dev=? AND (domain=? OR domain LIKE ?) AND last>=?", [dev, domain, "%." + domain, int(time.time()) - BLOCKED_KEEP_S]
+        Com `dev=None`, confere em todos os aparelhos e dispositivos da rede (usado pelo agente do PC).
+        Com `src`, só conta o bloqueio dessa origem ('own' = regra própria; 'list' = lista de bloqueio; 'veto' = vetado)."""
+        sql, args = "SELECT 1 FROM blocked WHERE (domain=? OR domain LIKE ?) AND last>=?", [domain, "%." + domain, int(time.time()) - BLOCKED_KEEP_S]
+        if dev is not None:
+            sql += " AND dev=?"
+            args.append(dev)
         if src:
             sql += " AND src=?"
             args.append(src)

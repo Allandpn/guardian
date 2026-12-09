@@ -1397,23 +1397,22 @@ class Gateway:
                      "now": int(time.time())}, {}
 
     def _blocked_all(self, row, src):
-        """O computador (agente do Windows) vê os bloqueios de todos os aparelhos protegidos, só para ler: pedir liberação continua
-        sendo por aparelho e só para regras próprias. Outros aparelhos (celular, tablet) enxergam só os próprios."""
-        try:
-            platform = json.loads(row["report"]).get("platform")
-        except (TypeError, ValueError, AttributeError):
-            platform = None
-        if platform != "windows":
+        """O computador (agente do Windows) vê os bloqueios de todos os aparelhos protegidos e dos outros dispositivos da rede,
+        e pode pedir liberação para regras próprias de qualquer um deles (TVs e outros clientes da rede não têm app).
+        Outros aparelhos (celular, tablet) enxergam só os próprios."""
+        if not self._is_windows(row):
             raise HttpError(403, "só o computador vê os bloqueios dos outros aparelhos")
         devs = [d for d in self.store.devices() if d["kind"] == "device"]
+        net = [dict(r) for r in self.store.net_clients()]
         names = {d["id"]: d["name"] for d in devs}
+        names.update({n["id"]: n["name"] for n in net})
         canaries = {d["id"]: self._canary(d["id"]) for d in devs}
         items = [{**self._blocked_row(r), "name": names[r["dev"]]} for r in self.store.blocked_list_each(src)
-                 if r["dev"] in names and r["domain"] != canaries[r["dev"]]]
-        # Os do próprio computador vêm primeiro: o agente corta a lista (150 itens no agente 1.4) e um celular que bloqueia muito
-        # empurrava para fora tudo o que o computador bloqueou, inclusive o que ele mesmo pode pedir.
+                 if r["dev"] in names and r["domain"] != canaries.get(r["dev"], "")]
+        # Os do próprio computador vêm primeiro: o agente mais antigo corta a lista nos primeiros 150 itens e um celular que
+        # bloqueia muito empurrava para fora tudo o que o computador bloqueou, inclusive o que ele mesmo pode pedir.
         items.sort(key=lambda i: i["dev"] != row["id"])  # estável: dentro de cada parte continua do mais novo para o mais antigo
-        return 200, {"items": items, "devices": [{"id": d["id"], "name": d["name"]} for d in devs], "now": int(time.time())}, {}
+        return 200, {"items": items, "devices": [{"id": d["id"], "name": d["name"]} for d in devs], "net": net, "now": int(time.time())}, {}
 
     def device_requests(self, req, dev):
         self.device(req, dev)
@@ -1428,7 +1427,7 @@ class Gateway:
         return 200, {"ok": True}, {}
 
     def post_request(self, req, dev):
-        self.device(req, dev)
+        row = self.device(req, dev)
         d = req.json()
         if d.get("kind") not in REQUEST_KINDS:
             raise HttpError(400, "tipo inválido")
@@ -1440,16 +1439,19 @@ class Gateway:
                 doms = sorted({normalize_domain(x) for x in raw})
             except ValueError:
                 raise HttpError(400, "domínio inválido")
-            canary = self._canary(dev)
-            if canary and any(canary == x or canary.endswith("." + x) for x in doms):  # nem ele, nem um pai que o cubra
+            is_win = self._is_windows(row)
+            canaries = ([self._canary(x["id"]) for x in self.store.devices() if x["kind"] == "device"]
+                        if is_win else [self._canary(dev)])
+            if any(c and (c == x or c.endswith("." + x)) for c in canaries for x in doms):  # nem ele, nem um pai que o cubra
                 raise HttpError(400, "o domínio-canário não pode ser liberado")
             if any(is_public_suffix(x) for x in doms):
                 raise HttpError(400, "não dá para pedir um sufixo inteiro (como cn ou com.br)")
-            if not all(self.store.blocked_under(dev, x) for x in doms):  # o domínio bloqueado ou o pai dele (o app deixa encurtar)
+            scope_dev = None if is_win else dev  # o computador vê e pode pedir liberações de toda a casa (TVs e outros da rede não têm app)
+            if not all(self.store.blocked_under(scope_dev, x) for x in doms):  # o domínio bloqueado ou o pai dele (o app deixa encurtar)
                 raise HttpError(400, "só dá para pedir domínios que foram bloqueados")
-            if any(self.store.blocked_under(dev, x, "veto") for x in doms):  # site vetado pelo mestre: não se pede
+            if any(self.store.blocked_under(scope_dev, x, "veto") for x in doms):  # site vetado pelo mestre: não se pede
                 raise HttpError(400, "esse site foi vetado pelo guardião-mor; não dá para pedir")
-            if not all(self.store.blocked_under(dev, x, "own") for x in doms):  # bloqueio de lista é só para ver: quem libera é o guardião, à mão
+            if not all(self.store.blocked_under(scope_dev, x, "own") for x in doms):  # bloqueio de lista é só para ver: quem libera é o guardião, à mão
                 raise HttpError(400, "esse domínio é bloqueado por uma lista; só o guardião pode liberar")
             rid = self.store.add_unblock_request(dev, doms)
             if rid is None:

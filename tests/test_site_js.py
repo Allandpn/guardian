@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(HERE, "vendor"))
 import esprima  # noqa: E402
 
 STATIC = os.path.join(HERE, "..", "src", "guardian", "gateway", "static")
+AGENT_STATIC = os.path.join(HERE, "..", "src", "guardian", "agent", "static")
 
 
 def parse_module(src: str):
@@ -22,7 +23,7 @@ def parse_module(src: str):
 
 class SiteScripts(unittest.TestCase):
     def test_every_script_parses(self):
-        files = sorted(glob.glob(os.path.join(STATIC, "*.js")))
+        files = sorted(glob.glob(os.path.join(STATIC, "*.js")) + glob.glob(os.path.join(AGENT_STATIC, "*.js")))
         self.assertTrue(files)
         for path in files:
             with open(path, encoding="utf-8") as f:

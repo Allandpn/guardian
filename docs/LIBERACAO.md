@@ -64,7 +64,7 @@ O executor reporta todos os bloqueios dos aparelhos pareados, deduplicados por a
 ## Bloqueios de lista: só para ver
 
 - O gateway só aceita **pedido de liberação** de domínio que tenha sido bloqueado por **regra própria** (`src=own`). Domínio bloqueado só por **lista** (`src=list`) aparece nas telas, mas o pedido é recusado (400): quem corrige é o guardião, com **Liberar ou bloquear um domínio à mão** (Domínios, no site), que não depende de pedido.
-- O computador (agente do Windows) lê os bloqueios de **todos os aparelhos** com `GET /v1/devices/{pc}/blocked?scope=all`. Só quem declarou `platform: windows` no relatório pode; celular e tablet continuam vendo só os próprios (403). A tela do PC filtra por aparelho e por origem e só deixa marcar, para pedir, as regras próprias do próprio computador.
+- O computador (agente do Windows) lê os bloqueios de **todos os aparelhos pareados e dos demais dispositivos da rede** (`Outros da rede`, como TVs e equipamentos sem app) com `GET /v1/devices/{pc}/blocked?scope=all`. Só quem declarou `platform: windows` no relatório pode; celular e tablet continuam vendo só os próprios (403). A tela do PC separa os filtros em **Aparelho**, **Outros da rede** e **Quem bloqueou** (como no site) e permite pedir liberação para qualquer bloqueio por regra própria (`src=own`) de toda a casa; listas e vetos continuam só para ver.
 
 ## Riscos e limites
 

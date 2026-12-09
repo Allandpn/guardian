@@ -63,23 +63,36 @@ const maxCut = (d) => { let k = 0; while (k + 1 < parts(d).length && !isSuffix(p
 const eff = (d) => parts(d).slice(Math.min(cut[d] || 0, maxCut(d))).join('.');
 const openDomains = () => new Set((st.requests || []).flatMap((q) => (q.items || []).filter((i) => i.state === 'open').map((i) => i.domain)));
 
-// Filtros da aba: aparelho ('' = todos) e origem ('' = todas; 'own' = regras próprias; 'list' = listas de bloqueio).
+// Filtros da aba: aparelho/cliente da rede ('' = todos) e origem ('' = todas; 'own' = regras próprias; 'list' = listas; 'veto' = vetados).
 let devFilter = '';
 let srcFilter = '';
 const listName = (l) => { if (!l) return 'lista'; try { return new URL(l).hostname.replace(/^www\./, ''); } catch (_) { return l.length > 28 ? l.slice(0, 28) + '…' : l; } };
-const pills = (label, options, current, onPick) => h('div', { class: 'durs filt', style: 'margin-top:10px', role: 'group', 'aria-label': label },
+const pills = (label, options, current, onPick) => h('div', { class: 'durs filt', style: 'margin-top:6px', role: 'group', 'aria-label': label },
   options.map(([k, text]) => h('button', { type: 'button', 'aria-pressed': String(current === k), onclick: () => onPick(k) }, text)));
 
 function blockedTab() {
   const all = st.blocked || [];
   const open = openDomains();
   const q = f.search.value.trim().toLowerCase();
-  // Só as regras próprias deste computador podem ser pedidas; o resto (listas, outros aparelhos) é para ver.
-  const mine = (b) => b.dev === st.me && b.src === 'own';
+  const devs = st.devices || [];
+  const netDevs = st.net || [];
+  const netById = new Map(netDevs.map((x) => [x.id, x]));
+  const devLabel = (b) => {
+    const n = netById.get(b.dev);
+    if (n) return n.name === n.ip ? n.ip : `${n.name} (${n.ip})`;
+    return b.name || 'aparelho';
+  };
+  if (devFilter && !devs.some((d) => d.id === devFilter) && !netDevs.some((n) => n.id === devFilter)) devFilter = '';
+  // Qualquer bloqueio por regra própria do Guardian (deste PC, de outro aparelho ou de um dispositivo da rede) pode ser pedido; listas e vetos são só para ver.
+  const canRequest = (b) => b.src === 'own';
   const nHidden = all.filter((b) => hidden.has(b.domain)).length;
-  let rows = all.filter((b) => (!devFilter || b.dev === devFilter) && (!srcFilter || b.src === srcFilter) && (showHidden || !hidden.has(b.domain)) && (!q || b.domain.includes(q)));
+  const base = all.filter((b) => (!srcFilter || b.src === srcFilter) && (showHidden || !hidden.has(b.domain)) && (!q || b.domain.includes(q)));
+  const perDev = new Map();
+  base.forEach((b) => perDev.set(b.dev, (perDev.get(b.dev) || 0) + 1));
+  const netPills = netDevs.filter((x) => perDev.get(x.id)).sort((a, b) => perDev.get(b.id) - perDev.get(a.id));
+  let rows = devFilter ? base.filter((b) => b.dev === devFilter) : base;
   rows = [...rows].sort((a, b) => (sortBy === 'count' ? b.count - a.count || b.last - a.last : b.last - a.last));
-  const sel = [...picked].filter((d) => all.some((b) => b.domain === d && mine(b)));
+  const sel = [...picked].filter((d) => all.some((b) => b.domain === d && canRequest(b)));
 
   const request = act(async () => {
     const d = [...new Set(sel.map(eff))].slice(0, 20);
@@ -90,18 +103,17 @@ function blockedTab() {
   });
   const clearList = () => { rows.forEach((b) => { hidden.add(b.domain); picked.delete(b.domain); }); store.set('hidden', [...hidden]); draw(); };
   const hideSelected = () => { sel.forEach((d) => { hidden.add(d); picked.delete(d); }); store.set('hidden', [...hidden]); draw(); };
-  const devs = st.devices || [];
-  const pickable = rows.filter((b) => mine(b) && !open.has(eff(b.domain)));
+  const pickable = rows.filter((b) => canRequest(b) && !open.has(eff(b.domain)));
 
   const row = (b) => {
-    const can = mine(b), e = can ? eff(b.domain) : b.domain, isOpen = can && open.has(e);
+    const can = canRequest(b), e = can ? eff(b.domain) : b.domain, isOpen = can && open.has(e);
     return h('div', { class: 'li', style: hidden.has(b.domain) ? 'opacity:.6' : '' },
       can ? h('input', { type: 'checkbox', checked: picked.has(b.domain), disabled: isOpen, 'aria-label': e, style: 'width:22px;height:22px;flex:none',
         onchange: (ev) => { ev.target.checked ? picked.add(b.domain) : picked.delete(b.domain); draw(); } })
-        : h('span', { class: 'ib', style: 'width:22px;height:22px;flex:none;color:var(--muted)', title: b.src === 'veto' ? 'Site vetado pelo guardião-mor: não se pede' : b.src === 'list' ? 'Bloqueado por lista: só o guardião libera' : 'De outro aparelho: só para ver' }, icon(b.src === 'list' || b.src === 'veto' ? 'lock' : 'device', 18)),
+        : h('span', { class: 'ib', style: 'width:22px;height:22px;flex:none;color:var(--muted)', title: b.src === 'veto' ? 'Site vetado pelo guardião-mor: não se pede' : 'Bloqueado por lista: só o guardião libera' }, icon('lock', 18)),
       h('div', { class: 'sp' }, h('span', { class: 'mono', style: 'font-weight:600' }, e), isOpen ? [' ', chip('aguardando', 'warn')] : null,
         h('div', { class: 'muted' }, `${b.count}× · ${ago(b.last)}${e !== b.domain ? ` · de ${b.domain}` : ''}${hidden.has(b.domain) ? ' · escondido' : ''}`),
-        h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-top:4px' }, chip(b.name || 'aparelho', b.dev === st.me ? 'ok' : ''), b.src === 'veto' ? chip(`vetado · ${b.list}`, 'bad') : b.src === 'list' ? chip(`lista · ${listName(b.list)}`, 'warn') : chip('regra do Guardian')))
+        h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-top:4px' }, chip(devLabel(b), b.dev === st.me ? 'ok' : ''), b.src === 'veto' ? chip(`vetado · ${b.list}`, 'bad') : b.src === 'list' ? chip(`lista · ${listName(b.list)}`, 'warn') : chip('regra do Guardian')))
       , can && maxCut(b.domain) ? [
         small('«', () => { cut[b.domain] = Math.min((cut[b.domain] || 0) + 1, maxCut(b.domain)); draw(); }, { 'aria-label': 'Encurtar: pedir o domínio pai', disabled: (cut[b.domain] || 0) >= maxCut(b.domain), style: 'min-height:38px;min-width:38px;padding:0' }),
         small('»', () => { cut[b.domain] = Math.max((cut[b.domain] || 0) - 1, 0); draw(); }, { 'aria-label': 'Ampliar: voltar ao domínio de baixo', disabled: !(cut[b.domain] > 0), style: 'min-height:38px;min-width:38px;padding:0' })] : null);
@@ -110,16 +122,22 @@ function blockedTab() {
   return [
     h('div', { class: 'sec' }, `Bloqueado agora · ${rows.length}`),
     h('div', { class: 'card' },
-      h('p', { class: 'muted', style: 'margin:0 0 8px' }, 'Veja o que foi bloqueado em todos os aparelhos da rede. Nos bloqueios deste computador por regra do Guardian, marque o que precisa e peça a liberação; o guardião decide. Use « e » para pedir o domínio inteiro (exemplo.com).'),
+      h('p', { class: 'muted', style: 'margin:0 0 8px' }, 'Veja o que foi bloqueado em todos os aparelhos e dispositivos da rede. Nos bloqueios por regra do Guardian, marque o que precisa e peça a liberação (vale para a casa toda); o guardião decide. Use « e » para pedir o domínio inteiro (exemplo.com).'),
       h('div', { class: 'note', style: 'margin:0 0 8px' }, h('span', { style: 'display:inline-flex;vertical-align:middle;margin-right:6px' }, icon('lock', 16)),
         'Domínios bloqueados por lista (cadeado) não podem ser pedidos. Se um deles estiver bloqueado por engano, avise o guardião: ele pode incluir o domínio à mão e liberar.'),
       h('div', { style: 'position:relative' }, f.search),
-      pills('Filtrar por aparelho', [['', 'Todos os aparelhos'], ...devs.map((d) => [d.id, d.id === st.me ? `${d.name} (este)` : d.name])], devFilter, (k) => { devFilter = k; draw(); }),
+      h('div', { class: 'sec', style: 'padding-left:0;margin-top:10px' }, 'Aparelho'),
+      pills('Filtrar por aparelho', [['', `Todos · ${base.length}`], ...devs.map((d) => [d.id, `${d.id === st.me ? `${d.name} (este)` : d.name} · ${perDev.get(d.id) || 0}`])], devFilter, (k) => { devFilter = k; draw(); }),
+      netPills.length ? [
+        h('div', { class: 'sec', style: 'padding-left:0;margin-top:10px' }, 'Outros da rede'),
+        pills('Filtrar por cliente da rede', netPills.map((x) => [x.id, `${x.name === x.ip ? x.ip : `${x.name} (${x.ip})`} · ${perDev.get(x.id)}`]), devFilter, (k) => { devFilter = k; draw(); }),
+      ] : null,
+      h('div', { class: 'sec', style: 'padding-left:0;margin-top:10px' }, 'Quem bloqueou'),
       pills('Filtrar por origem', [['', 'Toda origem'], ['own', 'Regras do Guardian'], ['list', 'Listas'], ['veto', 'Vetados']], srcFilter, (k) => { srcFilter = k; draw(); }),
       h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:10px' },
         small('Mais recentes', () => { sortBy = 'recent'; draw(); }, { 'aria-pressed': String(sortBy === 'recent') }),
         small('Mais bloqueados', () => { sortBy = 'count'; draw(); }, { 'aria-pressed': String(sortBy === 'count') }),
-        small('Marcar os deste PC', () => { pickable.forEach((b) => picked.add(b.domain)); draw(); }, { disabled: !pickable.length }),
+        small('Marcar visíveis', () => { pickable.forEach((b) => picked.add(b.domain)); draw(); }, { disabled: !pickable.length }),
         small('Esconder marcados', hideSelected, { disabled: !sel.length }),
         small('Limpar lista', clearList, { disabled: !rows.length, title: 'Esconde todos os domínios visíveis (dá para mostrar de novo)' }),
         nHidden ? small(showHidden ? 'Ocultar escondidos' : `Mostrar escondidos (${nHidden})`, () => { showHidden = !showHidden; draw(); }) : null),
@@ -128,7 +146,7 @@ function blockedTab() {
       h('div', { class: 'row', style: 'margin-top:14px;gap:10px;flex-wrap:wrap;align-items:center' },
         h('button', { class: 'btn pri', type: 'button', disabled: !sel.length, onclick: request }, sel.length ? `Pedir liberação (${sel.length})` : 'Pedir liberação'),
         sel.length ? h('button', { class: 'btn', type: 'button', onclick: () => { picked.clear(); draw(); } }, 'Limpar seleção') : null,
-        h('span', { class: 'muted' }, sel.length ? `${sel.length} marcado${sel.length > 1 ? 's' : ''}` : 'Marque os domínios deste computador'))),
+        h('span', { class: 'muted' }, sel.length ? `${sel.length} marcado${sel.length > 1 ? 's' : ''}` : 'Marque os domínios bloqueados por regra do Guardian'))),
   ];
 }
 
@@ -284,7 +302,7 @@ function draw() {
   const body = tab === 'bloqueados' ? blockedTab() : tab === 'programas' ? programsTab() : tab === 'comando' ? commandTab() : reqNodes;
   main.replaceChildren(
     h('header', { class: 'top' }, h('div', { style: 'margin-left:8px;display:flex;align-items:center;gap:10px' }, insignia('device', 28), h('h1', { style: 'padding-left:0' }, `NotToday PC · ${st.host}`)),
-      h('span', { class: 'sp' }), st.busy ? chip(`executando ${st.busy.name || (st.busy.type === 'win_install' ? 'instalação' : 'comando')}`, 'warn') : null, chip(st.gateway_ok ? 'conectado' : 'sem conexão', st.gateway_ok ? 'ok' : 'bad'),
+      h('span', { class: 'sp' }), st.version ? chip(`v${st.version}`) : null, st.busy ? chip(`executando ${st.busy.name || (st.busy.type === 'win_install' ? 'instalação' : 'comando')}`, 'warn') : null, chip(st.gateway_ok ? 'conectado' : 'sem conexão', st.gateway_ok ? 'ok' : 'bad'),
       h('button', { class: 'ib', type: 'button', 'aria-label': 'Atualizar', title: 'Atualizar', onclick: act(async () => { await refresh(); toast('Atualizado.'); }) }, icon('sync'))),
     h('div', { class: 'wrap' },
       h('nav', { class: 'seg', 'aria-label': 'Seções' }, TABS.map(([k, label, ic]) => h('a', { href: `#${k}`, class: k === tab ? 'on' : '', 'aria-current': k === tab ? 'page' : null, style: 'gap:6px' }, icon(ic, 18), k === 'pedidos' && open ? `${label} · ${open}` : label))),

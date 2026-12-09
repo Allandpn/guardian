@@ -18,7 +18,7 @@ from ..executor.runner import GatewayClient, GatewayError, State, load_or_create
 from ..protocol import b64, commands as cmds, devauth, tailnet
 from . import actions
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 REPORT_EVERY_S = actions._env_int("GUARDIAN_AGENT_REPORT_EVERY_S", 60)
 RUNS_KEEP = 6
 RUN_OUT_REPORT = 3000
@@ -200,18 +200,24 @@ class Agent:
 
     # --- o que a tela local mostra e pede (sempre pelo gateway, com a chave do agente) ----------
     def ui_state(self) -> dict:
-        out = {"dev": self.dev, "host": socket.gethostname(), "version": VERSION, "blocked": [], "requests": [], "admin": [],
+        out = {"dev": self.dev, "host": socket.gethostname(), "version": VERSION, "blocked": [], "devices": [], "net": [], "me": self.dev,
+               "requests": [], "admin": [],
                "runs": [{k: v for k, v in r.items() if k != "by"} for r in self.runs[-RUNS_KEEP:]], "gateway_ok": True, "error": self.last_error,
                "busy": dict(self.current) if self.current else None}
         try:
-            b = self.gw.call("GET", f"/v1/devices/{self.dev}/blocked?scope=all")   # todos os aparelhos, regras próprias e listas
+            b = self.gw.call("GET", f"/v1/devices/{self.dev}/blocked?scope=all")   # todos os aparelhos e dispositivos da rede, regras próprias e listas
             rows = [{**{k: i[k] for k in ("dev", "domain", "src", "list", "count", "last")}, "name": i.get("name", "")}
                     for i in b.get("items", [])]
-            # O limite vale por parte: os deste computador (os únicos que ele pode pedir) e os dos outros aparelhos. Um celular que
-            # bloqueia muito não tira daqui o que o próprio computador bloqueou.
-            out["blocked"] = [r for r in rows if r["dev"] == self.dev][:UI_BLOCKED_MAX] + [r for r in rows if r["dev"] != self.dev][:UI_BLOCKED_MAX]
+            # O limite vale por aparelho/dispositivo da rede: um celular que bloqueia muito não tira daqui o que o PC ou a TV bloqueou.
+            kept, counts = [], {}
+            for r in rows:
+                n = counts.get(r["dev"], 0)
+                if n < UI_BLOCKED_MAX:
+                    counts[r["dev"]] = n + 1
+                    kept.append(r)
+            out["blocked"] = kept
             out["devices"] = b.get("devices", [])
-            out["me"] = self.dev
+            out["net"] = b.get("net", [])
             q = self.gw.call("GET", f"/v1/devices/{self.dev}/requests")
             out["requests"], out["admin"] = q.get("requests", []), q.get("admin", [])
             out["analyses"] = q.get("analyses", [])   # análise por IA das instalações que falharam (se o gateway tiver a chave)
