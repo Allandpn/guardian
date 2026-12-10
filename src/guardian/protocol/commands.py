@@ -387,15 +387,17 @@ def required_signers(trust: Trust, cmd: dict) -> int:
     return 2 if cmd["type"] in TWO_SIG_TYPES and len(trust.admins()) >= 2 else 1
 
 
-def check_author(trust: Trust, cmd: dict, now: float | None = None) -> Guardian:
-    """O autor pode mandar este comando agora? (papel e janela de horário; o quórum é conferido à parte)
+def check_author(trust: Trust, cmd: dict, now: float | None = None, check_window: bool = True) -> Guardian:
+    """O autor pode mandar este comando agora? (papel e, quando `check_window=True`, janela de horário; o quórum é conferido à parte)
 
-    A janela de horário do autor vale na hora em que QUEM CONSOME o comando o recebe, pelo relógio dele (não o do navegador).
+    Por padrão a janela de horário do autor vale na hora em que quem consome o comando o recebe, pelo relógio dele.
+    No agente do PC (que costuma ficar desligado durante o expediente do guardião), a janela é conferida pelo gateway
+    na hora em que o guardião assina, e o agente chama com `check_window=False`.
     Guardião: domínios, aprovar app e passkey nova para si mesmo."""
     author = trust.guardians.get(cmd["guardian"])
     if author is None:
         raise CommandError("autor desconhecido")
-    if not in_window(author.window, time.time() if now is None else now):
+    if check_window and not in_window(author.window, time.time() if now is None else now):
         raise CommandError("fora da janela de horário deste guardião")
     t = cmd["type"]
     if t in GUARDIAN_TYPES:
@@ -420,15 +422,15 @@ def check_author(trust: Trust, cmd: dict, now: float | None = None) -> Guardian:
     return author
 
 
-def authorize(trust: Trust, cmd: dict, signers: set, now: float | None = None) -> None:
-    author = check_author(trust, cmd, now)
+def authorize(trust: Trust, cmd: dict, signers: set, now: float | None = None, check_window: bool = True) -> None:
+    author = check_author(trust, cmd, now, check_window=check_window)
     if cmd["type"] in GUARDIAN_TYPES or author.role not in ADMINISH:
         return
     if len(signers & trust.admins()) < required_signers(trust, cmd):
         raise CommandError("faltam assinaturas de outro guardião-mor")
 
 
-def verify_envelope(trust: Trust, env: dict, now: float | None = None) -> Verified:
+def verify_envelope(trust: Trust, env: dict, now: float | None = None, check_window: bool = True) -> Verified:
     """Criptografia e quórum. O contador e o aparelho de destino são conferidos por quem tem estado (Consumer)."""
     if not isinstance(env, dict):
         raise CommandError("envelope inválido")
@@ -440,7 +442,7 @@ def verify_envelope(trust: Trust, env: dict, now: float | None = None) -> Verifi
     signers = verify_sigs(trust, payload, env.get("sigs"))
     if cmd["guardian"] not in signers:
         raise CommandError("o autor do comando não assinou")
-    authorize(trust, cmd, signers, now)
+    authorize(trust, cmd, signers, now, check_window=check_window)
     return Verified(cmd, payload, signers)
 
 
@@ -455,8 +457,8 @@ class Consumer:
         self.trust = trust
         self.last_ctr: dict[str, int] = dict(last_ctr or {})
 
-    def accept(self, env: dict, now: float | None = None) -> Verified:
-        v = verify_envelope(self.trust, env, now)
+    def accept(self, env: dict, now: float | None = None, check_window: bool = True) -> Verified:
+        v = verify_envelope(self.trust, env, now, check_window=check_window)
         if v.cmd["dev"] != self.dev:
             raise CommandError("comando de outro destino")
         gid = v.cmd["guardian"]

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Instala o Guardian Agent neste computador. Rode como ADMINISTRADOR, uma vez, com a pessoa de confiança presente.
 
@@ -92,9 +92,21 @@ $Venv = Join-Path $App "venv"
 if (-not (Test-Path $Venv)) { & $Python -m venv $Venv; if ($LASTEXITCODE) { throw "Falhou criar o venv." } }
 $Py = Join-Path $Venv "Scripts\python.exe"
 $Pyw = Join-Path $Venv "Scripts\pythonw.exe"
-& $Py -m pip install --quiet --disable-pip-version-check "cryptography>=42"
-if ($LASTEXITCODE) { throw "Falhou instalar a biblioteca cryptography." }
-if ($Tray) { & $Py -m pip install --quiet --disable-pip-version-check pystray pillow; if ($LASTEXITCODE) { throw "Falhou instalar pystray e pillow." } }
+function Test-PyImport([string]$code) {
+  $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+  & $Py -c $code 2>&1 | Out-Null
+  $ok = ($LASTEXITCODE -eq 0)
+  $ErrorActionPreference = $old
+  return $ok
+}
+if (-not (Test-PyImport "import cryptography")) {
+  & $Py -m pip install --quiet --disable-pip-version-check "cryptography>=42"
+  if ($LASTEXITCODE) { throw "Falhou instalar a biblioteca cryptography." }
+}
+if ($Tray -and -not (Test-PyImport "import pystray, PIL")) {
+  & $Py -m pip install --quiet --disable-pip-version-check pystray pillow
+  if ($LASTEXITCODE) { throw "Falhou instalar pystray e pillow." }
+}
 
 Write-Host "3/6 Trancando as pastas"
 # Identificadores universais (SID), não nomes: no Windows em português o grupo não se chama "Administrators" nem "Users".

@@ -18,7 +18,7 @@ from ..executor.runner import GatewayClient, GatewayError, State, load_or_create
 from ..protocol import b64, commands as cmds, devauth, tailnet
 from . import actions
 
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 REPORT_EVERY_S = actions._env_int("GUARDIAN_AGENT_REPORT_EVERY_S", 60)
 RUNS_KEEP = 6
 RUN_OUT_REPORT = 3000
@@ -124,7 +124,9 @@ class Agent:
 
     def handle(self, env: dict) -> None:
         try:
-            v = self.consumer.accept(env, now=self.now())  # assinatura, papel, janela de horário, destino e contador
+            # A janela de horário do guardião é conferida pelo gateway na hora da assinatura; o PC pode estar desligado
+            # durante o expediente e só ligar à noite, quando recebe o comando já aprovado.
+            v = self.consumer.accept(env, now=self.now(), check_window=False)  # assinatura, papel, destino e contador
         except cmds.CommandError as e:
             self._note({"type": "?", "ok": False, "msg": f"recusado: {e}"})
             return

@@ -322,6 +322,23 @@ class AgentEndToEnd(unittest.TestCase):
         self.now[0] -= 7200
         self.assertEqual(len(self.sys.calls), n)
 
+    def test_07b_agent_accepts_command_outside_guardian_window(self):
+        """O PC pode estar desligado na hora em que o guardião assinou (dentro da janela no gateway) e só ligar depois."""
+        n = len(self.sys.calls)
+        g = self.ag.consumer.trust.guardians[self.gid]
+        old_window = g.window
+        # Janela que não inclui o horário atual do relógio do agente (self.now[0])
+        import datetime
+        today = datetime.datetime.fromtimestamp(self.now[0], datetime.timezone.utc).weekday()
+        g.window = {"days": [(today + 3) % 7], "from": 0, "to": 60, "utc_offset_min": 0}
+        try:
+            self.send(cmds.T_WIN_RUN, {"name": "Fora da janela", "script": "Write-Output ok"})
+            self.ag.step(wait_s=0)
+            self.assertTrue(self.last()["ok"], self.last())
+            self.assertEqual(len(self.sys.calls), n + 1)
+        finally:
+            g.window = old_window
+
     def test_08_replay_and_restart_do_not_run_twice(self):
         n = len(self.sys.calls)
         self.send(cmds.T_WIN_RUN, {"script": "uma vez só"})

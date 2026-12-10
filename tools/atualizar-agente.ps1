@@ -1,4 +1,4 @@
-# Atualiza o Guardian Agent do computador para UM COMMIT EXATO do repositório público.
+﻿# Atualiza o Guardian Agent do computador para UM COMMIT EXATO do repositório público.
 # Para colar em "Executar agora" na tela PC do site (um guardião-mor ou o mestre assina com a passkey).
 # Roda como SYSTEM. A reinstalação para o próprio agente, então vai numa tarefa agendada separada.
 #
@@ -7,6 +7,7 @@
 $Commit = 'COLE-AQUI-O-HASH-COMPLETO-DO-COMMIT'
 $ErrorActionPreference = 'Stop'
 if ($Commit -notmatch '^[0-9a-f]{40}$') { throw 'Defina $Commit com o hash completo (40 caracteres hexadecimais em minúsculas) do commit a instalar.' }
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $w = 'C:\ProgramData\GuardianAgent\update'
 Remove-Item $w -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $w -Force | Out-Null
@@ -19,9 +20,17 @@ if (Get-ScheduledTask -TaskName GuardianAgentTray -ErrorAction SilentlyContinue)
 $run = "$w\run.ps1"
 Set-Content -Path $run -Encoding UTF8 -Value @(
   "Start-Sleep -Seconds 5",
-  "& '$inst' $tray *> '$w\update.log'",
-  "schtasks /Delete /TN GuardianAgentUpdate /F"
+  "try {",
+  "  & '$inst' $tray *> '$w\update.log'",
+  "} catch {",
+  "  `$_ | Out-File -FilePath '$w\update.log' -Append -Encoding UTF8",
+  "  Start-ScheduledTask -TaskName 'GuardianAgent' -ErrorAction SilentlyContinue",
+  "} finally {",
+  "  Unregister-ScheduledTask -TaskName 'GuardianAgentUpdate' -Confirm:`$false -ErrorAction SilentlyContinue",
+  "}"
 )
-schtasks /Create /TN GuardianAgentUpdate /SC ONCE /ST 23:59 /RU SYSTEM /RL HIGHEST /F /TR "powershell -NoProfile -ExecutionPolicy Bypass -File $run"
-schtasks /Run /TN GuardianAgentUpdate
+$act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$run`""
+$pri = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+Register-ScheduledTask -TaskName 'GuardianAgentUpdate' -Action $act -Principal $pri -Force | Out-Null
+Start-ScheduledTask -TaskName 'GuardianAgentUpdate'
 Write-Output "Atualização agendada para o commit $Commit. Log em $w\update.log. O agente reinicia em instantes."

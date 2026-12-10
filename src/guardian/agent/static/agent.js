@@ -14,7 +14,11 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('guardian.' + k); return v === null ? d : JSON.parse(v); } catch (_) { return d; } },
   set(k, v) { try { localStorage.setItem('guardian.' + k, JSON.stringify(v)); } catch (_) { /* sem armazenamento: a tela só não lembra */ } },
 };
-const hidden = new Set(store.get('hidden', []));
+const rawHidden = store.get('hidden', {});
+// Formato: { dominio: ultimoTsEscondido }. Se vier a lista antiga (sem horário), zera para nenhum domínio ficar escondido para sempre.
+const hidden = (rawHidden && !Array.isArray(rawHidden) && typeof rawHidden === 'object') ? rawHidden : {};
+if (Array.isArray(rawHidden)) store.set('hidden', hidden);
+const isHidden = (b) => (hidden[b.domain] || 0) >= b.last;
 let clearedAt = Number(store.get('cleared', 0)) || 0;
 
 async function api(method, path, body) {
@@ -85,8 +89,8 @@ function blockedTab() {
   if (devFilter && !devs.some((d) => d.id === devFilter) && !netDevs.some((n) => n.id === devFilter)) devFilter = '';
   // Qualquer bloqueio por regra própria do Guardian (deste PC, de outro aparelho ou de um dispositivo da rede) pode ser pedido; listas e vetos são só para ver.
   const canRequest = (b) => b.src === 'own';
-  const nHidden = all.filter((b) => hidden.has(b.domain)).length;
-  const base = all.filter((b) => (!srcFilter || b.src === srcFilter) && (showHidden || !hidden.has(b.domain)) && (!q || b.domain.includes(q)));
+  const nHidden = all.filter(isHidden).length;
+  const base = all.filter((b) => (!srcFilter || b.src === srcFilter) && (showHidden || !isHidden(b)) && (!q || b.domain.includes(q)));
   const perDev = new Map();
   base.forEach((b) => perDev.set(b.dev, (perDev.get(b.dev) || 0) + 1));
   const netPills = netDevs.filter((x) => perDev.get(x.id)).sort((a, b) => perDev.get(b.id) - perDev.get(a.id));
@@ -101,18 +105,18 @@ function blockedTab() {
     sel.forEach((x) => picked.delete(x));
     draw();
   });
-  const clearList = () => { rows.forEach((b) => { hidden.add(b.domain); picked.delete(b.domain); }); store.set('hidden', [...hidden]); draw(); };
-  const hideSelected = () => { sel.forEach((d) => { hidden.add(d); picked.delete(d); }); store.set('hidden', [...hidden]); draw(); };
+  const clearList = () => { rows.forEach((b) => { hidden[b.domain] = Math.max(hidden[b.domain] || 0, b.last); picked.delete(b.domain); }); store.set('hidden', hidden); draw(); };
+  const hideSelected = () => { sel.forEach((d) => { const last = Math.max(0, ...all.filter((b) => b.domain === d).map((b) => b.last)); hidden[d] = Math.max(hidden[d] || 0, last); picked.delete(d); }); store.set('hidden', hidden); draw(); };
   const pickable = rows.filter((b) => canRequest(b) && !open.has(eff(b.domain)));
 
   const row = (b) => {
     const can = canRequest(b), e = can ? eff(b.domain) : b.domain, isOpen = can && open.has(e);
-    return h('div', { class: 'li', style: hidden.has(b.domain) ? 'opacity:.6' : '' },
+    return h('div', { class: 'li', style: isHidden(b) ? 'opacity:.6' : '' },
       can ? h('input', { type: 'checkbox', checked: picked.has(b.domain), disabled: isOpen, 'aria-label': e, style: 'width:22px;height:22px;flex:none',
         onchange: (ev) => { ev.target.checked ? picked.add(b.domain) : picked.delete(b.domain); draw(); } })
         : h('span', { class: 'ib', style: 'width:22px;height:22px;flex:none;color:var(--muted)', title: b.src === 'veto' ? 'Site vetado pelo guardião-mor: não se pede' : 'Bloqueado por lista: só o guardião libera' }, icon('lock', 18)),
       h('div', { class: 'sp' }, h('span', { class: 'mono', style: 'font-weight:600' }, e), isOpen ? [' ', chip('aguardando', 'warn')] : null,
-        h('div', { class: 'muted' }, `${b.count}× · ${ago(b.last)}${e !== b.domain ? ` · de ${b.domain}` : ''}${hidden.has(b.domain) ? ' · escondido' : ''}`),
+        h('div', { class: 'muted' }, `${b.count}× · ${ago(b.last)}${e !== b.domain ? ` · de ${b.domain}` : ''}${isHidden(b) ? ' · escondido' : ''}`),
         h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-top:4px' }, chip(devLabel(b), b.dev === st.me ? 'ok' : ''), b.src === 'veto' ? chip(`vetado · ${b.list}`, 'bad') : b.src === 'list' ? chip(`lista · ${listName(b.list)}`, 'warn') : chip('regra do Guardian')))
       , can && maxCut(b.domain) ? [
         small('«', () => { cut[b.domain] = Math.min((cut[b.domain] || 0) + 1, maxCut(b.domain)); draw(); }, { 'aria-label': 'Encurtar: pedir o domínio pai', disabled: (cut[b.domain] || 0) >= maxCut(b.domain), style: 'min-height:38px;min-width:38px;padding:0' }),

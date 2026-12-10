@@ -26,7 +26,7 @@ instalar um programa ou rodar algo como administrador, a pessoa **pede** e um gu
   O que o guardião assina é o texto exato: o gateway recusa a aprovação se o comando assinado não for idêntico ao pedido.
 - Quem aprova: **guardião-mor ou mestre, com uma passkey**. O guardião comum só mexe em domínios (nem vê o pedido de instalação).
 - **Validade**: todo comando carrega `not_after` (24 h pela tela, no máximo 7 dias). Um comando aprovado e não executado porque o agente estava desligado **vence sozinho**.
-- O agente **não confia no gateway**: confere de novo a assinatura, o papel do autor, a janela de horário, o destino, o contador (replay) e a validade.
+- O agente **não confia no gateway** na assinatura: confere de novo a assinatura, o papel do autor, o destino, o contador (replay) e a validade (`not_after`). A janela de horário do guardião é conferida pelo gateway na hora da assinatura (o PC pode estar desligado nesse horário e só ligar depois).
   O contador é gasto **antes** de executar, então uma queda no meio de uma instalação não repete o comando.
 - Resultado e saída (até 3000 caracteres) voltam no relatório e aparecem na tela **PC** do site e na tela local.
 
